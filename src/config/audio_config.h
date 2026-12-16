@@ -43,4 +43,12 @@
 #define INPUT_EVENT_QUEUE_LEN   16
 #define BUTTON_DEBOUNCE_MS      30
 
+// SSD1306 128x64 I2C OLED display and low-priority UI task configuration
+#define OLED_I2C_ADDRESS        0x3C
+#define OLED_I2C_FREQ_HZ        400000
+#define OLED_I2C_TIMEOUT_MS     100
+#define UI_TASK_STACK           4096
+#define UI_TASK_PRIORITY        2
+#define UI_REFRESH_PERIOD_MS    200
+
 #endif // AUDIO_CONFIG_H
