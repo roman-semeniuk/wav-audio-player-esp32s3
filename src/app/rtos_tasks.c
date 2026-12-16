@@ -1,0 +1,275 @@
+#include "app/rtos_tasks.h"
+
+#include <stdint.h>
+#include <stdio.h>
+
+#include "app/player_fsm.h"
+#include "config/audio_config.h"
+#include "drivers/audio_dac.h"
+#include "drivers/sd_storage.h"
+#include "services/volume_dsp.h"
+#include "services/wav_parser.h"
+
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+
+// Maximum sample frames per chunk (4096 bytes / 4 bytes per 16-bit stereo frame = 1024)
+#define MAX_FRAMES_PER_BUFFER  (AUDIO_BUFFER_SIZE / 4)
+
+typedef struct {
+    int16_t *pcm16_data;
+    size_t frame_count;
+    uint32_t sample_rate;
+    uint32_t byte_rate;
+    uint16_t num_channels;
+    uint32_t track_revision;
+    bool is_end_of_track;
+} audio_buffer_t;
+
+static audio_buffer_t buffer_pool[AUDIO_BUFFER_COUNT];
+static int32_t *stereo32_dma_buffer = NULL;
+static QueueHandle_t free_buffer_queue = NULL;
+static QueueHandle_t filled_buffer_queue = NULL;
+
+static void close_track_file(FILE **file_ptr)
+{
+    if (*file_ptr != NULL) {
+        if (sd_storage_lock(SD_MUTEX_TIMEOUT_MS)) {
+            fclose(*file_ptr);
+            sd_storage_unlock();
+        }
+        *file_ptr = NULL;
+    }
+}
+
+// Core 0 task: reads raw FAT32 PCM clusters from SD into free DMA SRAM buffers
+static void sd_reader_task(void *arg)
+{
+    (void)arg;
+
+    FILE *wav_file = NULL;
+    wav_info_t wav_info = {0};
+    char track_path[PLAYLIST_MAX_PATH_LEN];
+    uint32_t active_revision = 0;
+    uint32_t bytes_remaining = 0;
+    uint32_t invalid_track_streak = 0;
+    bool end_of_track_queued = false;
+
+    while (1) {
+        player_state_t state = player_fsm_get_state();
+        if (state == PLAYER_STATE_ERROR || state == PLAYER_STATE_IDLE) {
+            close_track_file(&wav_file);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        if (state == PLAYER_STATE_PAUSED) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
+        // Detect track switch or initial track start via revision counter
+        uint32_t target_revision = player_fsm_get_track_revision();
+        if (target_revision != active_revision) {
+            close_track_file(&wav_file);
+
+            if (!player_fsm_get_active_track(track_path, sizeof(track_path), &active_revision)) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+
+            bool header_valid = false;
+            if (sd_storage_lock(SD_MUTEX_TIMEOUT_MS)) {
+                wav_file = fopen(track_path, "rb");
+                if (wav_file != NULL) {
+                    header_valid = wav_parse_header(wav_file, &wav_info);
+                    if (!header_valid) {
+                        fclose(wav_file);
+                        wav_file = NULL;
+                    }
+                }
+                sd_storage_unlock();
+            }
+
+            if (!header_valid) {
+                printf("Skipping unsupported WAV: %s\n", track_path);
+                invalid_track_streak++;
+                if (invalid_track_streak >= PLAYLIST_MAX_TRACKS) {
+                    player_fsm_send_event(PLAYER_EVENT_ERROR);
+                } else {
+                    player_fsm_send_event(PLAYER_EVENT_NEXT_TRACK);
+                }
+                vTaskDelay(pdMS_TO_TICKS(20));
+                continue;
+            }
+
+            invalid_track_streak = 0;
+            bytes_remaining = wav_info.data_size;
+            end_of_track_queued = false;
+            player_fsm_set_track_duration(wav_info.duration_sec);
+
+            printf("Playing: %s (%lu Hz, %u ch, %lu s)\n",
+                   track_path,
+                   wav_info.sample_rate,
+                   wav_info.num_channels,
+                   wav_info.duration_sec);
+        }
+
+        if (wav_file == NULL || end_of_track_queued) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        audio_buffer_t *buffer = NULL;
+        if (xQueueReceive(free_buffer_queue, &buffer, pdMS_TO_TICKS(50)) != pdTRUE) {
+            continue;
+        }
+
+        size_t max_chunk_bytes = MAX_FRAMES_PER_BUFFER * wav_info.block_align;
+        size_t bytes_to_read = (bytes_remaining < max_chunk_bytes) ? bytes_remaining : max_chunk_bytes;
+        bytes_to_read -= (bytes_to_read % wav_info.block_align);
+
+        size_t bytes_read = 0;
+        if (bytes_to_read > 0 && sd_storage_lock(SD_MUTEX_TIMEOUT_MS)) {
+            bytes_read = fread(buffer->pcm16_data, 1, bytes_to_read, wav_file);
+            sd_storage_unlock();
+        }
+
+        size_t frames_read = bytes_read / wav_info.block_align;
+        size_t valid_bytes = frames_read * wav_info.block_align;
+
+        if (frames_read == 0 || valid_bytes >= bytes_remaining) {
+            bytes_remaining = 0;
+            buffer->is_end_of_track = true;
+            end_of_track_queued = true;
+            close_track_file(&wav_file);
+        } else {
+            bytes_remaining -= (uint32_t)valid_bytes;
+            buffer->is_end_of_track = (bytes_remaining < wav_info.block_align);
+            if (buffer->is_end_of_track) {
+                end_of_track_queued = true;
+                close_track_file(&wav_file);
+            }
+        }
+
+        buffer->frame_count = frames_read;
+        buffer->sample_rate = wav_info.sample_rate;
+        buffer->byte_rate = wav_info.byte_rate;
+        buffer->num_channels = wav_info.num_channels;
+        buffer->track_revision = active_revision;
+
+        xQueueSend(filled_buffer_queue, &buffer, portMAX_DELAY);
+    }
+}
+
+// Core 1 task: dequeues PCM buffers, applies exponential volume DSP, and feeds I2S GDMA
+static void i2s_dma_task(void *arg)
+{
+    (void)arg;
+
+    uint32_t active_revision = 0;
+    uint64_t played_bytes = 0;
+    uint32_t last_reported_sec = 0;
+
+    while (1) {
+        if (player_fsm_get_state() == PLAYER_STATE_PAUSED) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
+        audio_buffer_t *buffer = NULL;
+        if (xQueueReceive(filled_buffer_queue, &buffer, pdMS_TO_TICKS(50)) != pdTRUE) {
+            continue;
+        }
+
+        // Instantly recycle queued buffers belonging to a previous skipped track
+        uint32_t current_revision = player_fsm_get_track_revision();
+        if (buffer->track_revision != current_revision) {
+            xQueueSend(free_buffer_queue, &buffer, portMAX_DELAY);
+            continue;
+        }
+
+        if (active_revision != current_revision) {
+            active_revision = current_revision;
+            played_bytes = 0;
+            last_reported_sec = 0;
+            audio_dac_set_sample_rate(buffer->sample_rate);
+        }
+
+        if (buffer->frame_count > 0) {
+            volume_dsp_process(buffer->pcm16_data,
+                               stereo32_dma_buffer,
+                               buffer->frame_count,
+                               buffer->num_channels);
+
+            size_t output_bytes = buffer->frame_count * 2 * sizeof(int32_t);
+            audio_dac_write(stereo32_dma_buffer, output_bytes, 1000);
+
+            uint32_t input_frame_bytes = buffer->num_channels * sizeof(int16_t);
+            played_bytes += (uint64_t)buffer->frame_count * input_frame_bytes;
+
+            if (buffer->byte_rate > 0) {
+                uint32_t elapsed_sec = (uint32_t)(played_bytes / buffer->byte_rate);
+                if (elapsed_sec != last_reported_sec) {
+                    last_reported_sec = elapsed_sec;
+                    player_fsm_set_elapsed_sec(elapsed_sec);
+                }
+            }
+        }
+
+        bool reached_end = buffer->is_end_of_track;
+        uint32_t finished_revision = buffer->track_revision;
+
+        xQueueSend(free_buffer_queue, &buffer, portMAX_DELAY);
+
+        if (reached_end && finished_revision == player_fsm_get_track_revision()) {
+            player_fsm_send_event(PLAYER_EVENT_TRACK_FINISHED);
+        }
+    }
+}
+
+bool rtos_tasks_start(void)
+{
+    free_buffer_queue = xQueueCreate(AUDIO_BUFFER_COUNT, sizeof(audio_buffer_t *));
+    filled_buffer_queue = xQueueCreate(AUDIO_BUFFER_COUNT, sizeof(audio_buffer_t *));
+    if (free_buffer_queue == NULL || filled_buffer_queue == NULL) {
+        return false;
+    }
+
+    // Allocate all streaming buffers strictly in internal DMA-capable SRAM
+    size_t stereo32_bytes = MAX_FRAMES_PER_BUFFER * 2 * sizeof(int32_t);
+    stereo32_dma_buffer = (int32_t *)heap_caps_malloc(stereo32_bytes, MALLOC_CAP_DMA);
+    if (stereo32_dma_buffer == NULL) {
+        return false;
+    }
+
+    for (size_t i = 0; i < AUDIO_BUFFER_COUNT; i++) {
+        buffer_pool[i].pcm16_data = (int16_t *)heap_caps_malloc(AUDIO_BUFFER_SIZE, MALLOC_CAP_DMA);
+        if (buffer_pool[i].pcm16_data == NULL) {
+            return false;
+        }
+        audio_buffer_t *buffer_ptr = &buffer_pool[i];
+        xQueueSend(free_buffer_queue, &buffer_ptr, 0);
+    }
+
+    // Pin SD reader to Core 0 and real-time I2S DSP/DMA writer to Core 1
+    BaseType_t sd_ok = xTaskCreatePinnedToCore(sd_reader_task,
+                                               "sd_reader_task",
+                                               SD_READER_TASK_STACK,
+                                               NULL,
+                                               SD_READER_TASK_PRIORITY,
+                                               NULL,
+                                               0);
+
+    BaseType_t i2s_ok = xTaskCreatePinnedToCore(i2s_dma_task,
+                                                "i2s_dma_task",
+                                                I2S_DMA_TASK_STACK,
+                                                NULL,
+                                                I2S_DMA_TASK_PRIORITY,
+                                                NULL,
+                                                1);
+
+    return (sd_ok == pdPASS && i2s_ok == pdPASS);
+}

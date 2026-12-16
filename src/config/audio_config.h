@@ -26,10 +26,10 @@
 #define AUDIO_BUFFER_COUNT      6
 #define AUDIO_BUFFER_SIZE       4096
 
-// Software volume DSP with exponential smoothing and PAM8403 anti-clipping cap
+// Software volume DSP with exponential smoothing and PAM8403 (24 dB) anti-clipping cap
 #define VOLUME_DEFAULT_PERCENT  50
 #define VOLUME_STEP_PERCENT     5
-#define VOLUME_MAX_GAIN         0.60f
+#define VOLUME_MAX_GAIN         0.10f
 #define VOLUME_SMOOTH_ALPHA     0.002f
 
 // FreeRTOS audio pipeline tasks and command queue configuration

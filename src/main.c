@@ -1,43 +1,35 @@
 #include <stdio.h>
 
-#include "config/audio_config.h"
+#include "app/player_fsm.h"
+#include "app/rtos_tasks.h"
+#include "drivers/audio_dac.h"
 #include "drivers/sd_storage.h"
-#include "services/playlist.h"
-#include "services/wav_parser.h"
-
-static playlist_t playlist;
 
 void app_main(void)
 {
     if (!sd_storage_init()) {
-        printf("SD init failed\n");
+        printf("Error: MicroSD initialization failed\n");
         return;
     }
 
-    int found = playlist_scan(&playlist, SD_MOUNT_POINT);
-    if (found <= 0) {
-        printf("No WAV files found\n");
+    if (!audio_dac_init()) {
+        printf("Error: I2S DAC initialization failed\n");
         return;
     }
 
-    printf("Found %d WAV file(s):\n", found);
+    if (!player_fsm_init()) {
+        printf("Error: No WAV files found on MicroSD\n");
+        return;
+    }
 
-    for (int i = 0; i < found; i++) {
-        const playlist_track_t *track = playlist_get_track(&playlist, i);
-        wav_info_t info;
+    if (!rtos_tasks_start()) {
+        printf("Error: Failed to allocate DMA buffers or start RTOS tasks\n");
+        return;
+    }
 
-        if (wav_parse_file(track->path, &info)) {
-            printf("%d. %s - %lu Hz, %u-bit, %u ch, %lu s\n",
-                   i + 1,
-                   track->name,
-                   info.sample_rate,
-                   info.bits_per_sample,
-                   info.num_channels,
-                   info.duration_sec);
-        } else {
-            printf("%d. %s - invalid or unsupported WAV\n",
-                   i + 1,
-                   track->name);
-        }
+    printf("Audio player started\n");
+
+    while (1) {
+        player_fsm_process_events(100);
     }
 }
