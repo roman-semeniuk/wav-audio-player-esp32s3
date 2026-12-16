@@ -17,4 +17,26 @@
 #define WAV_MIN_SAMPLE_RATE_HZ  8000
 #define WAV_MAX_SAMPLE_RATE_HZ  48000
 
+// Hardware I2S & GDMA ring buffer configuration (32-bit stereo: 8 bytes/frame, max 511 frames/desc)
+#define I2S_DEFAULT_SAMPLE_RATE 44100
+#define I2S_DMA_BUFFER_COUNT    8
+#define I2S_DMA_FRAME_COUNT     511
+
+// RTOS streaming buffer pool allocated in internal DMA-capable SRAM
+#define AUDIO_BUFFER_COUNT      6
+#define AUDIO_BUFFER_SIZE       4096
+
+// Software volume DSP with exponential smoothing and PAM8403 anti-clipping cap
+#define VOLUME_DEFAULT_PERCENT  50
+#define VOLUME_STEP_PERCENT     5
+#define VOLUME_MAX_GAIN         0.60f
+#define VOLUME_SMOOTH_ALPHA     0.002f
+
+// FreeRTOS audio pipeline tasks and command queue configuration
+#define PLAYER_EVENT_QUEUE_LEN  16
+#define SD_READER_TASK_STACK    4096
+#define I2S_DMA_TASK_STACK      4096
+#define SD_READER_TASK_PRIORITY 5
+#define I2S_DMA_TASK_PRIORITY   6
+
 #endif // AUDIO_CONFIG_H
