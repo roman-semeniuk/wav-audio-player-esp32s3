@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-#include "drivers/audio_dac.h"
 #include "services/playlist.h"
 #include "services/volume_dsp.h"
 
@@ -34,7 +33,6 @@ static void select_adjacent_track(bool forward)
     track_revision++;
 
     if (current_state == PLAYER_STATE_PAUSED || current_state == PLAYER_STATE_IDLE) {
-        audio_dac_resume();
         current_state = PLAYER_STATE_PLAYING;
     }
 
@@ -97,10 +95,8 @@ bool player_fsm_process_events(uint32_t timeout_ms)
         case PLAYER_EVENT_PLAY_PAUSE:
             xSemaphoreTake(state_mutex, portMAX_DELAY);
             if (current_state == PLAYER_STATE_PLAYING) {
-                audio_dac_pause();
                 current_state = PLAYER_STATE_PAUSED;
             } else if (current_state == PLAYER_STATE_PAUSED) {
-                audio_dac_resume();
                 current_state = PLAYER_STATE_PLAYING;
             }
             xSemaphoreGive(state_mutex);
@@ -129,7 +125,6 @@ bool player_fsm_process_events(uint32_t timeout_ms)
 
         case PLAYER_EVENT_ERROR:
             xSemaphoreTake(state_mutex, portMAX_DELAY);
-            audio_dac_pause();
             current_state = PLAYER_STATE_ERROR;
             xSemaphoreGive(state_mutex);
             break;

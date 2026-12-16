@@ -174,10 +174,13 @@ static void i2s_dma_task(void *arg)
     uint32_t last_reported_sec = 0;
 
     while (1) {
-        if (player_fsm_get_state() == PLAYER_STATE_PAUSED) {
+        if (player_fsm_get_state() != PLAYER_STATE_PLAYING) {
+            audio_dac_pause();
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+
+        audio_dac_resume();
 
         audio_buffer_t *buffer = NULL;
         if (xQueueReceive(filled_buffer_queue, &buffer, pdMS_TO_TICKS(50)) != pdTRUE) {
