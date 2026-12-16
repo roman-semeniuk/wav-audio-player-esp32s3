@@ -39,4 +39,8 @@
 #define SD_READER_TASK_PRIORITY 5
 #define I2S_DMA_TASK_PRIORITY   6
 
+// User input (GPIO ISR & software timer debounce) configuration
+#define INPUT_EVENT_QUEUE_LEN   16
+#define BUTTON_DEBOUNCE_MS      30
+
 #endif // AUDIO_CONFIG_H
