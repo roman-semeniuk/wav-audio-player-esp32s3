@@ -109,33 +109,3 @@ bool audio_dac_write(const void *buffer, size_t size_bytes, uint32_t timeout_ms)
 
     return (bytes_written == size_bytes);
 }
-
-bool audio_dac_pause(void)
-{
-    if (tx_channel == NULL) {
-        return false;
-    }
-    if (!is_enabled) {
-        return true;
-    }
-    if (i2s_channel_disable(tx_channel) != ESP_OK) {
-        return false;
-    }
-    is_enabled = false;
-    return true;
-}
-
-bool audio_dac_resume(void)
-{
-    if (tx_channel == NULL) {
-        return false;
-    }
-    if (is_enabled) {
-        return true;
-    }
-    if (i2s_channel_enable(tx_channel) != ESP_OK) {
-        return false;
-    }
-    is_enabled = true;
-    return true;
-}

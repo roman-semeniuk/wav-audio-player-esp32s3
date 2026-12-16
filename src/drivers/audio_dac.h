@@ -37,18 +37,4 @@ bool audio_dac_set_sample_rate(uint32_t sample_rate);
  */
 bool audio_dac_write(const void *buffer, size_t size_bytes, uint32_t timeout_ms);
 
-/**
- * @brief Pause I2S DMA transmission (silences DAC output immediately).
- *
- * @return true on success, false if DAC is not initialized.
- */
-bool audio_dac_pause(void);
-
-/**
- * @brief Resume I2S DMA transmission after pause.
- *
- * @return true on success, false if DAC is not initialized.
- */
-bool audio_dac_resume(void);
-
 #endif // AUDIO_DAC_H
