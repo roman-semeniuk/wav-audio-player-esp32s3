@@ -2,11 +2,14 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "app/player_fsm.h"
 #include "config/audio_config.h"
 #include "drivers/audio_dac.h"
+#include "drivers/oled_display.h"
 #include "drivers/sd_storage.h"
+#include "drivers/user_input.h"
 #include "services/volume_dsp.h"
 #include "services/wav_parser.h"
 
@@ -232,6 +235,169 @@ static void i2s_dma_task(void *arg)
     }
 }
 
+static void sync_status_led(player_state_t state)
+{
+    static player_state_t last_state = PLAYER_STATE_IDLE;
+    static bool initialized = false;
+
+    if (initialized && state == last_state) {
+        return;
+    }
+
+    initialized = true;
+    last_state = state;
+
+    if (state == PLAYER_STATE_PLAYING) {
+        user_input_set_led(STATUS_LED_GREEN);
+    } else if (state == PLAYER_STATE_ERROR) {
+        user_input_set_led(STATUS_LED_RED);
+    } else {
+        user_input_set_led(STATUS_LED_YELLOW);
+    }
+}
+
+static void forward_user_input(user_input_event_t input_event)
+{
+    switch (input_event) {
+        case USER_INPUT_PLAY_PAUSE:
+            player_fsm_send_event(PLAYER_EVENT_PLAY_PAUSE);
+            break;
+        case USER_INPUT_NEXT_TRACK:
+            player_fsm_send_event(PLAYER_EVENT_NEXT_TRACK);
+            break;
+        case USER_INPUT_VOLUME_UP:
+            player_fsm_send_event(PLAYER_EVENT_VOLUME_UP);
+            break;
+        case USER_INPUT_VOLUME_DOWN:
+            player_fsm_send_event(PLAYER_EVENT_VOLUME_DOWN);
+            break;
+        default:
+            break;
+    }
+}
+
+static void render_oled_status(void)
+{
+    player_status_t status;
+    player_fsm_get_status(&status);
+
+    oled_display_clear();
+
+    if (status.state == PLAYER_STATE_ERROR) {
+        oled_display_draw_line(1, "   [ PLAYER ERROR ]  ");
+        oled_display_draw_line(3, "No playable WAV files");
+        oled_display_draw_line(4, "Check FAT32 MicroSD  ");
+        oled_display_flush();
+        return;
+    }
+
+    char line[32];
+
+    // Row 0 & 1: Playback state and [current/total] track counter
+    const char *state_text = (status.state == PLAYER_STATE_PLAYING) ? "PLAYING" : "PAUSED";
+    unsigned track_num = (unsigned)((status.track_index + 1) % 100);
+    unsigned track_total = (unsigned)(status.total_tracks % 100);
+    snprintf(line, sizeof(line), "%-13s [%02u/%02u]", state_text, track_num, track_total);
+    oled_display_draw_line(0, line);
+    oled_display_draw_line(1, "---------------------");
+
+    // Row 2 & 3: Track filename (without .wav extension), wrapped across 2 lines
+    char clean_title[PLAYLIST_MAX_NAME_LEN];
+    strncpy(clean_title, status.track_name, sizeof(clean_title) - 1);
+    clean_title[sizeof(clean_title) - 1] = '\0';
+
+    char *dot = strrchr(clean_title, '.');
+    if (dot != NULL) {
+        *dot = '\0';
+    }
+
+    oled_display_draw_line(2, clean_title);
+    if (strlen(clean_title) > OLED_TEXT_COLS) {
+        oled_display_draw_line(3, &clean_title[OLED_TEXT_COLS]);
+    }
+
+    // Row 5: Elapsed and total track time (MM:SS / MM:SS)
+    uint32_t elapsed_min = (status.elapsed_sec / 60) % 100;
+    uint32_t elapsed_sec = status.elapsed_sec % 60;
+    uint32_t total_min   = (status.duration_sec / 60) % 100;
+    uint32_t total_sec   = status.duration_sec % 60;
+    snprintf(line, sizeof(line), "Time:   %02lu:%02lu / %02lu:%02lu",
+             elapsed_min, elapsed_sec, total_min, total_sec);
+    oled_display_draw_line(5, line);
+
+    // Row 6: Track progress bar
+    char progress_bar[22];
+    progress_bar[0] = '[';
+    uint32_t filled_slots = 0;
+    if (status.duration_sec > 0) {
+        filled_slots = (status.elapsed_sec * 19) / status.duration_sec;
+        if (filled_slots > 19) {
+            filled_slots = 19;
+        }
+    }
+    for (uint32_t i = 0; i < 19; i++) {
+        progress_bar[1 + i] = (i < filled_slots) ? '=' : '-';
+    }
+    progress_bar[20] = ']';
+    progress_bar[21] = '\0';
+    oled_display_draw_line(6, progress_bar);
+
+    // Row 7: Volume percentage and 10-segment bar
+    char volume_bar[11];
+    uint8_t active_bars = status.volume_percent / 10;
+    for (uint8_t i = 0; i < 10; i++) {
+        volume_bar[i] = (i < active_bars) ? '#' : '-';
+    }
+    volume_bar[10] = '\0';
+    snprintf(line, sizeof(line), "Vol:%3u%% [%s]", status.volume_percent, volume_bar);
+    oled_display_draw_line(7, line);
+
+    oled_display_flush();
+}
+
+// Core 0 low-priority task: processes input events, updates FSM, LEDs, and I2C OLED
+static void ui_task(void *arg)
+{
+    (void)arg;
+
+    const uint32_t poll_slice_ms = 20;
+    const uint32_t ticks_per_refresh = UI_REFRESH_PERIOD_MS / poll_slice_ms;
+    uint32_t tick_counter = ticks_per_refresh;
+
+    sync_status_led(player_fsm_get_state());
+    render_oled_status();
+
+    while (1) {
+        user_input_event_t input_event = USER_INPUT_NONE;
+        bool had_input = user_input_poll_event(&input_event, poll_slice_ms);
+        if (had_input) {
+            forward_user_input(input_event);
+        }
+
+        bool state_changed = false;
+        while (player_fsm_process_events(0)) {
+            state_changed = true;
+        }
+
+        sync_status_led(player_fsm_get_state());
+
+        if (had_input) {
+            if (input_event == USER_INPUT_VOLUME_UP || input_event == USER_INPUT_VOLUME_DOWN) {
+                printf("Volume: %u%%\n", volume_dsp_get_percent());
+            } else if (input_event == USER_INPUT_PLAY_PAUSE) {
+                printf("State: %s\n",
+                       (player_fsm_get_state() == PLAYER_STATE_PAUSED) ? "PAUSED" : "PLAYING");
+            }
+        }
+
+        tick_counter++;
+        if (had_input || state_changed || tick_counter >= ticks_per_refresh) {
+            tick_counter = 0;
+            render_oled_status();
+        }
+    }
+}
+
 bool rtos_tasks_start(void)
 {
     free_buffer_queue = xQueueCreate(AUDIO_BUFFER_COUNT, sizeof(audio_buffer_t *));
@@ -256,7 +422,7 @@ bool rtos_tasks_start(void)
         xQueueSend(free_buffer_queue, &buffer_ptr, 0);
     }
 
-    // Pin SD reader to Core 0 and real-time I2S DSP/DMA writer to Core 1
+    // Pin SD reader & UI to Core 0, and real-time I2S DSP/DMA writer to Core 1
     BaseType_t sd_ok = xTaskCreatePinnedToCore(sd_reader_task,
                                                "sd_reader_task",
                                                SD_READER_TASK_STACK,
@@ -273,5 +439,13 @@ bool rtos_tasks_start(void)
                                                 NULL,
                                                 1);
 
-    return (sd_ok == pdPASS && i2s_ok == pdPASS);
+    BaseType_t ui_ok = xTaskCreatePinnedToCore(ui_task,
+                                               "ui_task",
+                                               UI_TASK_STACK,
+                                               NULL,
+                                               UI_TASK_PRIORITY,
+                                               NULL,
+                                               0);
+
+    return (sd_ok == pdPASS && i2s_ok == pdPASS && ui_ok == pdPASS);
 }
