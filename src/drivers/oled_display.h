@@ -31,6 +31,25 @@ void oled_display_clear(void);
 void oled_display_draw_line(uint8_t row, const char *text);
 
 /**
+ * @brief Draw a 1-pixel solid horizontal line into the internal framebuffer.
+ *
+ * @param x     Starting X coordinate in pixels (0..127).
+ * @param y     Y coordinate in pixels (0..63).
+ * @param width Line length in pixels.
+ */
+void oled_display_draw_hline(uint8_t x, uint8_t y, uint8_t width);
+
+/**
+ * @brief Draw a filled solid rectangle into the internal framebuffer.
+ *
+ * @param x      Top-left X coordinate in pixels (0..127).
+ * @param y      Top-left Y coordinate in pixels (0..63).
+ * @param width  Rectangle width in pixels.
+ * @param height Rectangle height in pixels.
+ */
+void oled_display_fill_rect(uint8_t x, uint8_t y, uint8_t width, uint8_t height);
+
+/**
  * @brief Transmit the full 1024-byte framebuffer to SSD1306 GDDRAM over I2C.
  *
  * @return true if I2C transfer succeeded, false on bus error or timeout.

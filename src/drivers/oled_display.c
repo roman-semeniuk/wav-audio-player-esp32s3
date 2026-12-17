@@ -215,6 +215,31 @@ void oled_display_draw_line(uint8_t row, const char *text)
     }
 }
 
+static void set_pixel(uint8_t x, uint8_t y)
+{
+    if (x >= OLED_WIDTH_PX || y >= OLED_HEIGHT_PX) {
+        return;
+    }
+    uint16_t index = (uint16_t)(1 + (y / 8) * OLED_WIDTH_PX + x);
+    frame_packet[index] |= (uint8_t)(1U << (y & 7U));
+}
+
+void oled_display_draw_hline(uint8_t x, uint8_t y, uint8_t width)
+{
+    for (uint8_t dx = 0; dx < width; dx++) {
+        set_pixel((uint8_t)(x + dx), y);
+    }
+}
+
+void oled_display_fill_rect(uint8_t x, uint8_t y, uint8_t width, uint8_t height)
+{
+    for (uint8_t dy = 0; dy < height; dy++) {
+        for (uint8_t dx = 0; dx < width; dx++) {
+            set_pixel((uint8_t)(x + dx), (uint8_t)(y + dy));
+        }
+    }
+}
+
 bool oled_display_flush(void)
 {
     if (oled_device == NULL) {
