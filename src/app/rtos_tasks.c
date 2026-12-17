@@ -84,6 +84,7 @@ static void sd_reader_task(void *arg)
             }
 
             bool header_valid = false;
+            bool sd_accessible = true;
             if (sd_storage_lock(SD_MUTEX_TIMEOUT_MS)) {
                 wav_file = fopen(track_path, "rb");
                 if (wav_file != NULL) {
@@ -92,14 +93,25 @@ static void sd_reader_task(void *arg)
                         fclose(wav_file);
                         wav_file = NULL;
                     }
+                } else {
+                    sd_accessible = sd_storage_is_accessible();
                 }
                 sd_storage_unlock();
+            }
+
+            if (!sd_accessible) {
+                printf("Error: MicroSD card removed or unreadable\n");
+                player_fsm_send_event(PLAYER_EVENT_ERROR);
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
             }
 
             if (!header_valid) {
                 printf("Skipping unsupported WAV: %s\n", track_path);
                 invalid_track_streak++;
-                if (invalid_track_streak >= PLAYLIST_MAX_TRACKS) {
+                player_status_t status;
+                player_fsm_get_status(&status);
+                if (status.total_tracks == 0 || invalid_track_streak >= status.total_tracks) {
                     player_fsm_send_event(PLAYER_EVENT_ERROR);
                 } else {
                     player_fsm_send_event(PLAYER_EVENT_NEXT_TRACK);
@@ -143,7 +155,17 @@ static void sd_reader_task(void *arg)
         size_t frames_read = bytes_read / wav_info.block_align;
         size_t valid_bytes = frames_read * wav_info.block_align;
 
-        if (frames_read == 0 || valid_bytes >= bytes_remaining) {
+        // Unexpected 0-byte read before end of data chunk indicates SD card I/O failure
+        if (frames_read == 0 && bytes_remaining > 0) {
+            printf("Error: MicroSD read failure\n");
+            xQueueSend(free_buffer_queue, &buffer, portMAX_DELAY);
+            close_track_file(&wav_file);
+            player_fsm_send_event(PLAYER_EVENT_ERROR);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        if (valid_bytes >= bytes_remaining) {
             bytes_remaining = 0;
             buffer->is_end_of_track = true;
             end_of_track_queued = true;
@@ -265,6 +287,9 @@ static void forward_user_input(user_input_event_t input_event)
         case USER_INPUT_NEXT_TRACK:
             player_fsm_send_event(PLAYER_EVENT_NEXT_TRACK);
             break;
+        case USER_INPUT_PREV_TRACK:
+            player_fsm_send_event(PLAYER_EVENT_PREV_TRACK);
+            break;
         case USER_INPUT_VOLUME_UP:
             player_fsm_send_event(PLAYER_EVENT_VOLUME_UP);
             break;
@@ -278,8 +303,19 @@ static void forward_user_input(user_input_event_t input_event)
 
 static void render_oled_status(void)
 {
+    static player_status_t last_status;
+    static bool has_rendered = false;
+
     player_status_t status;
     player_fsm_get_status(&status);
+
+    // Skip I2C burst transfer when display content is unchanged (e.g., while paused)
+    if (has_rendered && memcmp(&status, &last_status, sizeof(status)) == 0) {
+        return;
+    }
+
+    last_status = status;
+    has_rendered = true;
 
     oled_display_clear();
 

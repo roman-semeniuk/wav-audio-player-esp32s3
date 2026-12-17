@@ -8,6 +8,7 @@
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "sdmmc_cmd.h"
 
 static sdmmc_card_t *sd_card = NULL;
 static SemaphoreHandle_t sd_mutex = NULL;
@@ -77,4 +78,12 @@ void sd_storage_unlock(void)
     if (sd_mutex != NULL) {
         xSemaphoreGive(sd_mutex);
     }
+}
+
+bool sd_storage_is_accessible(void)
+{
+    if (!is_mounted || sd_card == NULL) {
+        return false;
+    }
+    return (sdmmc_get_status(sd_card) == ESP_OK);
 }

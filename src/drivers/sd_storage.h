@@ -24,4 +24,11 @@ bool sd_storage_lock(uint32_t timeout_ms);
  */
 void sd_storage_unlock(void);
 
+/**
+ * @brief Check whether the mounted SD card responds over SPI and is accessible.
+ *
+ * @return true if the card responds to SPI status query, false if removed or unresponsive.
+ */
+bool sd_storage_is_accessible(void);
+
 #endif // SD_STORAGE_H
