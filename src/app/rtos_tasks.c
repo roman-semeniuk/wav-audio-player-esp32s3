@@ -301,6 +301,82 @@ static void forward_user_input(user_input_event_t input_event)
     }
 }
 
+static void build_player_ui(const player_status_t *status)
+{
+    oled_display_clear();
+
+    if (status->state == PLAYER_STATE_ERROR) {
+        oled_display_draw_line(1, "   [ PLAYER ERROR ]  ");
+        oled_display_draw_line(3, "No playable WAV files");
+        oled_display_draw_line(4, "Check FAT32 MicroSD  ");
+        oled_display_flush();
+        return;
+    }
+
+    char line[32];
+
+    // Row 0 + divider line at y=10: Playback state and [current/total] track counter
+    const char *state_text = (status->state == PLAYER_STATE_PLAYING) ? "PLAYING" : "PAUSED";
+    unsigned track_num = (unsigned)((status->track_index + 1) % 100);
+    unsigned track_total = (unsigned)(status->total_tracks % 100);
+    snprintf(line, sizeof(line), "%-13s [%02u/%02u]", state_text, track_num, track_total);
+    oled_display_draw_line(0, line);
+    oled_display_draw_hline(0, 10, 128);
+
+    // Row 2 & 3: Track filename (without .wav extension), wrapped across 2 lines
+    char clean_title[PLAYLIST_MAX_NAME_LEN];
+    strncpy(clean_title, status->track_name, sizeof(clean_title) - 1);
+    clean_title[sizeof(clean_title) - 1] = '\0';
+
+    char *dot = strrchr(clean_title, '.');
+    if (dot != NULL) {
+        *dot = '\0';
+    }
+
+    oled_display_draw_line(2, clean_title);
+    if (strlen(clean_title) > OLED_TEXT_COLS) {
+        oled_display_draw_line(3, &clean_title[OLED_TEXT_COLS]);
+    }
+
+    // Row 4: Elapsed and total track time (MM:SS / MM:SS)
+    uint32_t elapsed_min = (status->elapsed_sec / 60) % 100;
+    uint32_t elapsed_sec = status->elapsed_sec % 60;
+    uint32_t total_min   = (status->duration_sec / 60) % 100;
+    uint32_t total_sec   = status->duration_sec % 60;
+    snprintf(line, sizeof(line), "Time:   %02lu:%02lu / %02lu:%02lu",
+             elapsed_min, elapsed_sec, total_min, total_sec);
+    oled_display_draw_line(4, line);
+
+    // Row 5 (y=44..50): Solid progress rail with moving vertical cursor
+    oled_display_draw_hline(0, 47, 128);
+    oled_display_fill_rect(0, 45, 1, 5);
+    oled_display_fill_rect(127, 45, 1, 5);
+
+    uint8_t cursor_x = 0;
+    if (status->duration_sec > 0) {
+        uint32_t scaled_x = (status->elapsed_sec * 125U) / status->duration_sec;
+        cursor_x = (scaled_x > 125U) ? 125U : (uint8_t)scaled_x;
+    }
+    oled_display_fill_rect(cursor_x, 44, 3, 7);
+
+    // Row 7 (y=56..63): Volume percentage + 20 discrete 5% step blocks
+    snprintf(line, sizeof(line), "V:%3u%%", status->volume_percent);
+    oled_display_draw_line(7, line);
+
+    uint8_t active_steps = status->volume_percent / VOLUME_STEP_PERCENT;
+    uint8_t total_steps = 100 / VOLUME_STEP_PERCENT;
+    for (uint8_t i = 0; i < total_steps; i++) {
+        uint8_t block_x = (uint8_t)(44 + i * 4);
+        if (i < active_steps) {
+            oled_display_fill_rect(block_x, 57, 3, 6);
+        } else {
+            oled_display_fill_rect(block_x, 62, 3, 1);
+        }
+    }
+
+    oled_display_flush();
+}
+
 static void render_oled_status(void)
 {
     static player_status_t last_status;
@@ -316,79 +392,7 @@ static void render_oled_status(void)
 
     last_status = status;
     has_rendered = true;
-
-    oled_display_clear();
-
-    if (status.state == PLAYER_STATE_ERROR) {
-        oled_display_draw_line(1, "   [ PLAYER ERROR ]  ");
-        oled_display_draw_line(3, "No playable WAV files");
-        oled_display_draw_line(4, "Check FAT32 MicroSD  ");
-        oled_display_flush();
-        return;
-    }
-
-    char line[32];
-
-    // Row 0 & 1: Playback state and [current/total] track counter
-    const char *state_text = (status.state == PLAYER_STATE_PLAYING) ? "PLAYING" : "PAUSED";
-    unsigned track_num = (unsigned)((status.track_index + 1) % 100);
-    unsigned track_total = (unsigned)(status.total_tracks % 100);
-    snprintf(line, sizeof(line), "%-13s [%02u/%02u]", state_text, track_num, track_total);
-    oled_display_draw_line(0, line);
-    oled_display_draw_line(1, "---------------------");
-
-    // Row 2 & 3: Track filename (without .wav extension), wrapped across 2 lines
-    char clean_title[PLAYLIST_MAX_NAME_LEN];
-    strncpy(clean_title, status.track_name, sizeof(clean_title) - 1);
-    clean_title[sizeof(clean_title) - 1] = '\0';
-
-    char *dot = strrchr(clean_title, '.');
-    if (dot != NULL) {
-        *dot = '\0';
-    }
-
-    oled_display_draw_line(2, clean_title);
-    if (strlen(clean_title) > OLED_TEXT_COLS) {
-        oled_display_draw_line(3, &clean_title[OLED_TEXT_COLS]);
-    }
-
-    // Row 5: Elapsed and total track time (MM:SS / MM:SS)
-    uint32_t elapsed_min = (status.elapsed_sec / 60) % 100;
-    uint32_t elapsed_sec = status.elapsed_sec % 60;
-    uint32_t total_min   = (status.duration_sec / 60) % 100;
-    uint32_t total_sec   = status.duration_sec % 60;
-    snprintf(line, sizeof(line), "Time:   %02lu:%02lu / %02lu:%02lu",
-             elapsed_min, elapsed_sec, total_min, total_sec);
-    oled_display_draw_line(5, line);
-
-    // Row 6: Track progress bar
-    char progress_bar[22];
-    progress_bar[0] = '[';
-    uint32_t filled_slots = 0;
-    if (status.duration_sec > 0) {
-        filled_slots = (status.elapsed_sec * 19) / status.duration_sec;
-        if (filled_slots > 19) {
-            filled_slots = 19;
-        }
-    }
-    for (uint32_t i = 0; i < 19; i++) {
-        progress_bar[1 + i] = (i < filled_slots) ? '=' : '-';
-    }
-    progress_bar[20] = ']';
-    progress_bar[21] = '\0';
-    oled_display_draw_line(6, progress_bar);
-
-    // Row 7: Volume percentage and 10-segment bar
-    char volume_bar[11];
-    uint8_t active_bars = status.volume_percent / 10;
-    for (uint8_t i = 0; i < 10; i++) {
-        volume_bar[i] = (i < active_bars) ? '#' : '-';
-    }
-    volume_bar[10] = '\0';
-    snprintf(line, sizeof(line), "Vol:%3u%% [%s]", status.volume_percent, volume_bar);
-    oled_display_draw_line(7, line);
-
-    oled_display_flush();
+    build_player_ui(&status);
 }
 
 // Core 0 low-priority task: processes input events, updates FSM, LEDs, and I2C OLED
