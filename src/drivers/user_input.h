@@ -11,6 +11,7 @@ typedef enum {
     USER_INPUT_NONE = 0,
     USER_INPUT_PLAY_PAUSE,
     USER_INPUT_NEXT_TRACK,
+    USER_INPUT_PREV_TRACK,
     USER_INPUT_VOLUME_UP,
     USER_INPUT_VOLUME_DOWN
 } user_input_event_t;

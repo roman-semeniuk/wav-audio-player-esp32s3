@@ -11,30 +11,35 @@
 
 typedef struct {
     gpio_num_t pin;
-    user_input_event_t press_event;
+    user_input_event_t single_click_event;
+    user_input_event_t double_click_event;
     TimerHandle_t debounce_timer;
+    TimerHandle_t click_timer;
+    volatile bool debouncing;
     bool is_pressed;
+    uint8_t click_count;
 } debounced_button_t;
 
 static QueueHandle_t input_queue = NULL;
 
-// Quadrature click tracking between resting detents (CLK = 1, DT = 1)
+// Quadrature state tracking between idle detents (CLK = 1, DT = 1)
 static volatile int8_t encoder_direction = 0;
 static volatile bool encoder_midpoint_reached = false;
 
-static debounced_button_t play_pause_button = {
-    .pin = PIN_PP_SW,
-    .press_event = USER_INPUT_PLAY_PAUSE,
-    .debounce_timer = NULL,
-    .is_pressed = false,
+static debounced_button_t buttons[] = {
+    {
+        .pin = PIN_PP_SW,
+        .single_click_event = USER_INPUT_PLAY_PAUSE,
+        .double_click_event = USER_INPUT_NONE,
+    },
+    {
+        .pin = PIN_ENC_SW,
+        .single_click_event = USER_INPUT_NEXT_TRACK,
+        .double_click_event = USER_INPUT_PREV_TRACK,
+    },
 };
 
-static debounced_button_t encoder_push_button = {
-    .pin = PIN_ENC_SW,
-    .press_event = USER_INPUT_NEXT_TRACK,
-    .debounce_timer = NULL,
-    .is_pressed = false,
-};
+#define BUTTON_COUNT  (sizeof(buttons) / sizeof(buttons[0]))
 
 static void IRAM_ATTR encoder_isr_handler(void *arg)
 {
@@ -44,16 +49,16 @@ static void IRAM_ATTR encoder_isr_handler(void *arg)
     int dt  = gpio_get_level(PIN_ENC_DT);
 
     if (clk == 0 && dt == 1 && encoder_direction == 0) {
-        // CLK dropped first: clockwise rotation started
+        // CLK falling edge first: clockwise rotation started
         encoder_direction = 1;
     } else if (clk == 1 && dt == 0 && encoder_direction == 0) {
-        // DT dropped first: counter-clockwise rotation started
+        // DT falling edge first: counter-clockwise rotation started
         encoder_direction = -1;
     } else if (clk == 0 && dt == 0 && encoder_direction != 0) {
-        // Both pins LOW confirms shaft passed physical click midpoint
+        // Both pins LOW confirms shaft reached step midpoint
         encoder_midpoint_reached = true;
     } else if (clk == 1 && dt == 1) {
-        // Returned to resting detent: emit event only if full click completed
+        // Returned to idle detent: emit event if full step completed
         if (encoder_midpoint_reached && input_queue != NULL) {
             user_input_event_t event = (encoder_direction > 0)
                                        ? USER_INPUT_VOLUME_UP
@@ -72,9 +77,12 @@ static void IRAM_ATTR encoder_isr_handler(void *arg)
 static void IRAM_ATTR button_isr_handler(void *arg)
 {
     debounced_button_t *button = (debounced_button_t *)arg;
-    if (button->debounce_timer != NULL) {
+
+    // Start one-shot debounce timer once per edge burst to preserve short presses
+    if (!button->debouncing && button->debounce_timer != NULL) {
+        button->debouncing = true;
         BaseType_t higher_priority_woken = pdFALSE;
-        xTimerResetFromISR(button->debounce_timer, &higher_priority_woken);
+        xTimerStartFromISR(button->debounce_timer, &higher_priority_woken);
         if (higher_priority_woken == pdTRUE) {
             portYIELD_FROM_ISR();
         }
@@ -83,19 +91,43 @@ static void IRAM_ATTR button_isr_handler(void *arg)
 
 static void button_debounce_callback(TimerHandle_t timer)
 {
-    debounced_button_t *button = (timer == play_pause_button.debounce_timer)
-                                 ? &play_pause_button
-                                 : &encoder_push_button;
+    debounced_button_t *button = (debounced_button_t *)pvTimerGetTimerID(timer);
+    button->debouncing = false;
 
     bool active_low = (gpio_get_level(button->pin) == 0);
 
     if (active_low && !button->is_pressed) {
         button->is_pressed = true;
-        if (input_queue != NULL) {
-            xQueueSend(input_queue, &button->press_event, 0);
+
+        if (button->double_click_event == USER_INPUT_NONE) {
+            if (input_queue != NULL) {
+                xQueueSend(input_queue, &button->single_click_event, 0);
+            }
+        } else {
+            button->click_count++;
+            if (button->click_count == 1) {
+                xTimerStart(button->click_timer, 0);
+            } else {
+                xTimerStop(button->click_timer, 0);
+                button->click_count = 0;
+                if (input_queue != NULL) {
+                    xQueueSend(input_queue, &button->double_click_event, 0);
+                }
+            }
         }
     } else if (!active_low) {
         button->is_pressed = false;
+    }
+}
+
+static void button_click_timeout_callback(TimerHandle_t timer)
+{
+    debounced_button_t *button = (debounced_button_t *)pvTimerGetTimerID(timer);
+    if (button->click_count == 1) {
+        button->click_count = 0;
+        if (input_queue != NULL) {
+            xQueueSend(input_queue, &button->single_click_event, 0);
+        }
     }
 }
 
@@ -120,12 +152,13 @@ bool user_input_init(void)
     }
     user_input_set_led(STATUS_LED_OFF);
 
-    // Configure encoder quadrature lines and active-LOW buttons with internal pull-ups
+    uint64_t input_pin_mask = (1ULL << PIN_ENC_CLK) | (1ULL << PIN_ENC_DT);
+    for (size_t i = 0; i < BUTTON_COUNT; i++) {
+        input_pin_mask |= (1ULL << buttons[i].pin);
+    }
+
     gpio_config_t input_config = {
-        .pin_bit_mask = (1ULL << PIN_ENC_CLK) |
-                        (1ULL << PIN_ENC_DT) |
-                        (1ULL << PIN_ENC_SW) |
-                        (1ULL << PIN_PP_SW),
+        .pin_bit_mask = input_pin_mask,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -140,20 +173,26 @@ bool user_input_init(void)
         return false;
     }
 
-    play_pause_button.debounce_timer = xTimerCreate("pp_debounce",
-                                                    pdMS_TO_TICKS(BUTTON_DEBOUNCE_MS),
-                                                    pdFALSE,
-                                                    NULL,
-                                                    button_debounce_callback);
+    for (size_t i = 0; i < BUTTON_COUNT; i++) {
+        buttons[i].debounce_timer = xTimerCreate("btn_debounce",
+                                                 pdMS_TO_TICKS(BUTTON_DEBOUNCE_MS),
+                                                 pdFALSE,
+                                                 &buttons[i],
+                                                 button_debounce_callback);
+        if (buttons[i].debounce_timer == NULL) {
+            return false;
+        }
 
-    encoder_push_button.debounce_timer = xTimerCreate("enc_debounce",
-                                                      pdMS_TO_TICKS(BUTTON_DEBOUNCE_MS),
-                                                      pdFALSE,
-                                                      NULL,
-                                                      button_debounce_callback);
-
-    if (play_pause_button.debounce_timer == NULL || encoder_push_button.debounce_timer == NULL) {
-        return false;
+        if (buttons[i].double_click_event != USER_INPUT_NONE) {
+            buttons[i].click_timer = xTimerCreate("btn_click",
+                                                  pdMS_TO_TICKS(BUTTON_DOUBLE_CLICK_MS),
+                                                  pdFALSE,
+                                                  &buttons[i],
+                                                  button_click_timeout_callback);
+            if (buttons[i].click_timer == NULL) {
+                return false;
+            }
+        }
     }
 
     if (gpio_install_isr_service(0) != ESP_OK) {
@@ -162,8 +201,9 @@ bool user_input_init(void)
 
     gpio_isr_handler_add(PIN_ENC_CLK, encoder_isr_handler, NULL);
     gpio_isr_handler_add(PIN_ENC_DT, encoder_isr_handler, NULL);
-    gpio_isr_handler_add(PIN_PP_SW, button_isr_handler, &play_pause_button);
-    gpio_isr_handler_add(PIN_ENC_SW, button_isr_handler, &encoder_push_button);
+    for (size_t i = 0; i < BUTTON_COUNT; i++) {
+        gpio_isr_handler_add(buttons[i].pin, button_isr_handler, &buttons[i]);
+    }
 
     return true;
 }

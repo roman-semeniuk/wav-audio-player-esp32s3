@@ -41,7 +41,8 @@
 
 // User input (GPIO ISR & software timer debounce) configuration
 #define INPUT_EVENT_QUEUE_LEN   16
-#define BUTTON_DEBOUNCE_MS      30
+#define BUTTON_DEBOUNCE_MS      15
+#define BUTTON_DOUBLE_CLICK_MS  350
 
 // SSD1306 128x64 I2C OLED display and low-priority UI task configuration
 #define OLED_I2C_ADDRESS        0x3C
