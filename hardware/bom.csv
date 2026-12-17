@@ -1,0 +1,32 @@
+Designator,Value,Footprint,Qty
+"C1, C2, C9, C11, C15, C27",10uF 16V,C_0805_2012Metric_Pad1.18x1.45mm_HandSolder,6
+"C3, C4, C5, C6, C10, C12, C13, C14, C21, C26",100nF 50V,C_0805_2012Metric_Pad1.18x1.45mm_HandSolder,10
+C7,10uF 16V,CP_EIA-3528-21_Kemet-B_HandSolder,1
+C8,22uF 16V,CP_EIA-3528-21_Kemet-B_HandSolder,1
+"C16, C17",1uF 50V,C_0805_2012Metric_Pad1.18x1.45mm_HandSolder,2
+C18,470uF 16V,CP_Elec_8x10.5,1
+"C19, C24",470nF 50V,C_0805_2012Metric_Pad1.18x1.45mm_HandSolder,2
+"C20, C22",2n2 50V,C_0805_2012Metric_Pad1.18x1.45mm_HandSolder,2
+"C23, C25",2u2 16V,C_0805_2012Metric_Pad1.18x1.45mm_HandSolder,2
+D1,Red LED 5mm,LED_D5.0mm_Clear,1
+D2,Yellow LED 5mm,LED_D5.0mm_Clear,1
+D3,Green LED 5mm,LED_D5.0mm_Clear,1
+J1,USB-C port,USB_C_Receptacle_HRO_TYPE-C-31-M-12,1
+J2,SSD1306 128x64,Display_OLED_SSD1306_I2C_128x64,1
+J3,Micro SD Card connector,microSD_HC_Hirose_DM3AT-SF-PEJM5,1
+J4,L Speaker 4Om 3W,JST_EH_S2B-EH_1x02_P2.50mm_Horizontal,1
+J5,R Speaker 4Om 3W,JST_EH_S2B-EH_1x02_P2.50mm_Horizontal,1
+NT1,DGND_AGND,NetTie-2_SMD_Pad0.5mm,1
+"R1, R2, R4, R7, R9, R11, R12, R13, R14, R16, R18, R20, R22, R23",10k,R_0805_2012Metric_Pad1.20x1.40mm_HandSolder,14
+"R3, R8, R10",220R,R_0805_2012Metric_Pad1.20x1.40mm_HandSolder,3
+"R5, R6",5k1,R_0805_2012Metric_Pad1.20x1.40mm_HandSolder,2
+"R15, R21",120k,R_0805_2012Metric_Pad1.20x1.40mm_HandSolder,2
+"R17, R19",470R,R_0805_2012Metric_Pad1.20x1.40mm_HandSolder,2
+SW1,EC11 Encoder,RotaryEncoder_Alps_EC12E-Switch_Vertical_H20mm,1
+SW2,RESET,SW_SPST_PTS810,1
+SW3,BOOT,SW_SPST_PTS810,1
+SW4,PLAY/PAUSE,SW_PUSH_6mm_H8mm,1
+U1,ESP32-S3-WROOM-1,ESP32-S3-WROOM-1,1
+U2,AMS1117-3.3,SOT-223-3_TabPin2,1
+U3,PAM8403D,SOIC-16_3.9x9.9mm_P1.27mm,1
+U4,PCM5102A,TSSOP-20_4.4x6.5mm_P0.65mm,1
