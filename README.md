@@ -53,24 +53,14 @@ src/
 
 > **Примітка:** розпіновка в [`src/config/board_pins.h`](src/config/board_pins.h) відповідає **зібраному макетному прототипу**. Для розведеної друкованої плати KiCad мапінг у `board_pins.h` треба оновлювати.
 
-| Периферія | Інтерфейс | Сигнал | GPIO |
-| :--- | :--- | :--- | :--- |
-| **MicroSD модуль** | `SPI2_HOST` (10 МГц) | `CS` | `GPIO 6` |
-| | | `MOSI` | `GPIO 7` |
-| | | `SCK` | `GPIO 15` |
-| | | `MISO` | `GPIO 16` |
-| **ЦАП PCM5102A** | `I2S_NUM_0` (32-біт, без `MCLK`, `SCK -> GND`) | `BCLK` | `GPIO 48` |
-| | | `DOUT` (`DIN`) | `GPIO 47` |
-| | | `LCK` (`WS`) | `GPIO 21` |
-| **OLED SSD1306 (0x3C)** | `I2C_NUM_0` (400 кГц) | `SCL` | `GPIO 17` |
-| | | `SDA` | `GPIO 18` |
-| **Енкодер KY-040** | GPIO ISR | `CLK` | `GPIO 11` |
-| | | `DT` | `GPIO 12` |
-| | | `SW` (кнопка) | `GPIO 13` |
-| **Кнопка Play/Pause** | GPIO ISR | `SW` | `GPIO 14` |
-| **Індикація стану** | GPIO Out | Зелений LED (Playing) | `GPIO 8` |
-| | | Жовтий LED (Paused) | `GPIO 9` |
-| | | Червоний LED (Error) | `GPIO 10` |
+| Периферія | Інтерфейс | Призначення пінів |
+| :--- | :--- | :--- |
+| **MicroSD модуль** | `SPI2_HOST` (10 МГц) | `CS` → `GPIO 6` · `MOSI` → `GPIO 7` · `SCK` → `GPIO 15` · `MISO` → `GPIO 16` |
+| **ЦАП PCM5102A** | `I2S_NUM_0` (32-біт, `SCK → GND`) | `BCLK` → `GPIO 48` · `DOUT (DIN)` → `GPIO 47` · `LCK (WS)` → `GPIO 21` |
+| **OLED SSD1306 (`0x3C`)** | `I2C_NUM_0` (400 кГц) | `SCL` → `GPIO 17` · `SDA` → `GPIO 18` |
+| **Енкодер KY-040** | GPIO ISR | `CLK` → `GPIO 11` · `DT` → `GPIO 12` · `SW` → `GPIO 13` |
+| **Кнопка Play/Pause** | GPIO ISR | `SW` → `GPIO 14` |
+| **Індикація стану** | GPIO Out | Зелений (Playing) → `GPIO 8` · Жовтий (Paused) → `GPIO 9` · Червоний (Error) → `GPIO 10` |
 
 ---
 
